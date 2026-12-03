@@ -35,20 +35,27 @@ LOCKED = bool(BAD_IDS) and not ALLOWED
 
 history: dict[int, deque] = defaultdict(lambda: deque(maxlen=20))
 
+# --- СЧЕТЧИК БЕСПЛАТНЫХ СООБЩЕНИЙ ---
+user_msg_count = defaultdict(int)
+FREE_LIMIT = 3
+
 def allowed(update: Update) -> bool:
     if LOCKED:
         return False
     return not ALLOWED or (update.effective_user and update.effective_user.id in ALLOWED)
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text("Привет! Я NordAssist. Чем могу помочь с возвратом?")
+    # Сбрасываем счетчик при команде /start
+    user_msg_count[update.effective_chat.id] = 0
+    await update.message.reply_text("Привет! Я NordAssist. Опиши свою проблему с возвратом (магазин, сумма, что случилось).")
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text("/start - перезапустить бота\n/reset - очистить историю чата\n/help - помощь")
+    await update.message.reply_text("/start - перезапустить бота\n/reset - очистить историю и лимиты\n/help - помощь")
 
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     history.pop(update.effective_chat.id, None)
-    await update.effective_message.reply_text("История чата очищена.")
+    user_msg_count[update.effective_chat.id] = 0
+    await update.effective_message.reply_text("История и лимит сообщений очищены.")
 
 async def ask_ai(chat_id: int, text: str) -> str:
     history[chat_id].append({"role": "user", "content": text})
@@ -61,15 +68,30 @@ async def ask_ai(chat_id: int, text: str) -> str:
     return answer
 
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = update.effective_chat.id
+    
     if not allowed(update):
         await update.message.reply_text(f"Not allowed. Ask the owner to add your ID ({update.effective_user.id}) to ALLOWED_USER_IDS.")
         return
+        
     if not AI_KEY:
         await update.message.reply_text(update.message.text)
         return
-    await context.bot.send_chat_action(update.effective_chat.id, "typing")
+
+    # --- ПРОВЕРКА ЛИМИТА ---
+    if user_msg_count[chat_id] >= FREE_LIMIT:
+        await update.message.reply_text(
+            "Бесплатный лимит консультаций (3 сообщения) исчерпан. 🛑\n\n"
+            "Чтобы получить полный разбор твоего кейса, скрипт для поддержки и инструкцию, как дожать магазин, напиши моему создателю: @NordAssistSup"
+        )
+        return
+    
+    user_msg_count[chat_id] += 1
+    # -----------------------
+
+    await context.bot.send_chat_action(chat_id, "typing")
     try:
-        answer = await ask_ai(update.effective_chat.id, update.message.text)
+        answer = await ask_ai(chat_id, update.message.text)
     except Exception as e:
         log.warning("AI request failed: %s", e)
         answer = f"AI request failed: {e}"
