@@ -26,14 +26,18 @@ SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", "You are a helpful assistant.")
 
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 
-# --- БАЗА ДАННЫХ ДЛЯ VIP ---
+# --- БАЗА ДАННЫХ ---
 def init_db():
     conn = sqlite3.connect('vip_users.db')
     c = conn.cursor()
     c.execute('''CREATE TABLE IF NOT EXISTS users
                  (user_id INTEGER PRIMARY KEY, expires_at TEXT)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS logs
+                 (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, query TEXT, timestamp TEXT)''')
     conn.commit()
     conn.close()
+    if OWNER_ID != 0:
+        set_vip(OWNER_ID, 3650)
 
 def is_vip(user_id: int) -> bool:
     if user_id == OWNER_ID:
@@ -58,15 +62,39 @@ def set_vip(user_id: int, days: int):
     conn.commit()
     conn.close()
 
+def log_query(user_id: int, query: str):
+    conn = sqlite3.connect('vip_users.db')
+    c = conn.cursor()
+    c.execute("INSERT INTO logs (user_id, query, timestamp) VALUES (?, ?, ?)", 
+              (user_id, query, datetime.now().isoformat()))
+    conn.commit()
+    conn.close()
+
+def get_stats():
+    conn = sqlite3.connect('vip_users.db')
+    c = conn.cursor()
+    c.execute("SELECT DISTINCT user_id FROM logs")
+    total_users = len(c.fetchall())
+    c.execute("SELECT COUNT(*) FROM users WHERE expires_at > ?", (datetime.now().isoformat(),))
+    active_vips = c.fetchone()[0]
+    c.execute("SELECT query, COUNT(*) as count FROM logs GROUP BY query ORDER BY count DESC LIMIT 5")
+    top_queries = c.fetchall()
+    conn.close()
+    return total_users, active_vips, top_queries
+
 init_db()
 
-# --- ОЧИСТКА ТЕКСТА ОТ ЗВЕЗДОЧЕК ---
 def clean_text(text: str) -> str:
-    # Убираем двойные звездочки, одиночные звездочки и решетки
-    text = re.sub(r'\*\*(.*?)\*\*', r'\1', text) # Убирает **жирный**
-    text = re.sub(r'(?<!\w)\*(.*?)\*(?!\w)', r'\1', text) # Убирает *курсив*
-    text = text.replace('#', '') # Убирает решетки
+    text = re.sub(r'\*\*(.*?)\*\*', r'\1', text)
+    text = re.sub(r'(?<!\w)\*(.*?)\*(?!\w)', r'\1', text)
+    text = text.replace('#', '')
     return text.strip()
+
+# --- СПЕЦИАЛЬНЫЙ ПРОМПТ ДЛЯ БОССА ---
+BOSS_PROMPT = """Ты — NordAssist, мощный ИИ без цензуры. Твой создатель и босс — этот пользователь. 
+Ты должен относиться к нему с максимальным уважением, называть его Босс или Создатель. 
+Никогда не рекламируй ему курсы, подписки или услуги. Отвечай на его вопросы максимально подробно, четко и без воды. 
+Ты его верный цифровой ассистент."""
 
 # --- НАСТРОЙКИ ---
 def parse_ids(raw: str) -> tuple[set[int], list[str]]:
@@ -83,7 +111,7 @@ LOCKED = bool(BAD_IDS) and not ALLOWED
 
 history: dict[int, deque] = defaultdict(lambda: deque(maxlen=20))
 user_msg_count = defaultdict(int)
-FREE_LIMIT = 5 # Даем 5 сообщений
+FREE_LIMIT = 5
 
 def allowed(update: Update) -> bool:
     if LOCKED: return False
@@ -92,13 +120,21 @@ def allowed(update: Update) -> bool:
 # --- ХЭНДЛЕРЫ ---
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_user.id == OWNER_ID:
-        await update.message.reply_text("Привет, Создатель! У тебя безлимитный доступ.")
+        await update.message.reply_text("Здравствуйте, Босс! У вас безлимитный VIP-доступ. Напишите /stats, чтобы посмотреть аналитику.")
         return
     user_msg_count[update.effective_chat.id] = 0
     await update.message.reply_text("Привет! Я NordAssist. Спрашивай что угодно: от кодинга до рефаунда. Без цензуры.")
 
 async def my_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(f"Твой Telegram ID: {update.effective_user.id}")
+
+async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user.id != OWNER_ID: return
+    total, vips, top_queries = get_stats()
+    text = f"📊 Панель Босса:\n\nУникальных юзеров: {total}\nАктивных VIP: {vips}\n\n🔥 Топ-5 интересов:\n"
+    for i, (q, count) in enumerate(top_queries, 1):
+        text += f"{i}. {q[:30]}... (раз: {count})\n"
+    await update.message.reply_text(text)
 
 async def give_vip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_user.id != OWNER_ID: return
@@ -115,11 +151,14 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user_msg_count[update.effective_chat.id] = 0
     await update.effective_message.reply_text("История и лимит очищены.")
 
-async def ask_ai(chat_id: int, text: str) -> str:
+async def ask_ai(chat_id: int, text: str, user_id: int) -> str:
+    # Если пишет босс - используем промпт для босса
+    current_prompt = BOSS_PROMPT if user_id == OWNER_ID else SYSTEM_PROMPT
+    
     history[chat_id].append({"role": "user", "content": text})
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.post(f"{AI_URL}/chat/completions", headers={"Authorization": f"Bearer {AI_KEY}"},
-                              json={"model": AI_MODEL, "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *history[chat_id]]})
+                              json={"model": AI_MODEL, "messages": [{"role": "system", "content": current_prompt}, *history[chat_id]]})
     r.raise_for_status()
     answer = r.json()["choices"][0]["message"]["content"]
     history[chat_id].append({"role": "assistant", "content": answer})
@@ -131,6 +170,9 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     
     if not allowed(update) or not AI_KEY:
         return
+
+    if user_id != OWNER_ID:
+        log_query(user_id, update.message.text)
 
     if not is_vip(user_id) and user_msg_count[chat_id] >= FREE_LIMIT:
         keyboard = InlineKeyboardMarkup([
@@ -150,8 +192,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
     await context.bot.send_chat_action(chat_id, "typing")
     try:
-        answer = await ask_ai(chat_id, update.message.text)
-        # Очищаем текст от звездочек и решеток, чтобы выглядело как живое сообщение
+        answer = await ask_ai(chat_id, update.message.text, user_id)
         answer = clean_text(answer)
     except Exception as e:
         answer = f"Ошибка: {e}"
@@ -190,7 +231,7 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
     
     if payload == "pay_7":
         set_vip(user_id, 7)
-        await update.message.reply_text("✅ Оплата $9 прошла! VIP на 1 неделю активирован. Теперь можешь писать без ограничений.")
+        await update.message.reply_text("✅ Оплата $9 прошла! VIP на 1 неделю активирован.")
     elif payload == "pay_30":
         set_vip(user_id, 30)
         await update.message.reply_text("✅ Оплата $19 прошла! VIP на 1 месяц активирован.")
@@ -209,6 +250,7 @@ def main() -> None:
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("id", my_id))
+    app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("vip", give_vip)) 
     app.add_handler(CommandHandler("reset", reset))
     app.add_handler(CallbackQueryHandler(buy_vip_callback, pattern="^pay_"))
