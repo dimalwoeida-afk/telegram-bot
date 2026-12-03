@@ -40,7 +40,7 @@ except ValueError:
 
 DB_PATH = os.getenv('DB_PATH', 'vip_users.db')
 FREE_LIMIT = max(0, int(os.getenv('FREE_LIMIT', '3')))
-HISTORY_LIMIT = max(2, int(os.getenv('HISTORY_LIMIT', '10')))
+HISTORY_LIMIT = max(2, int(os.getenv('HISTORY_LIMIT', '3')))
 AI_TIMEOUT = float(os.getenv('AI_TIMEOUT', '90'))
 VIP_BRAND = os.getenv('VIP_BRAND', 'NordAssist').strip() or 'NordAssist'
 VIP_SUPPORT_TEXT = os.getenv('VIP_SUPPORT_TEXT', 'Если возникнут вопросы, напишите администрации.').strip()
@@ -369,39 +369,133 @@ async def ask_ai(chat_id, user_text, image_base64=None, user_id=0):
     return answer
 
 
+async def handle_menu_callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query:
+        return
+    await query.answer()
+
+    if query.data == 'pay_menu':
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton('⭐ 1 неделя — 700 Stars', callback_data='pay_7')],
+            [InlineKeyboardButton('⭐ 1 месяц — 1450 Stars', callback_data='pay_30')],
+            [InlineKeyboardButton('⭐ 3 месяца — 3000 Stars', callback_data='pay_90')],
+            [InlineKeyboardButton('↩️ Назад', callback_data='back_to_start')]
+        ])
+        await query.edit_message_text(
+            '💳 <b>Выбери тариф:</b>\n\nОплата проходит через Telegram Stars.',
+            reply_markup=keyboard,
+            parse_mode=ParseMode.HTML
+        )
+    elif query.data == 'my_profile':
+        expiry = get_vip_expiry(query.from_user.id)
+        status = "🟢 VIP Активен" if is_vip(query.from_user.id) else "🔴 Бесплатный доступ"
+        date_text = f"До: {format_date(expiry)}" if expiry else "Купи VIP, чтобы снять лимиты."
+        
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('↩️ Назад', callback_data='back_to_start')]])
+        
+        await query.edit_message_text(
+            f'👤 <b>Твой профиль</b>\n\n'
+            f'🆔 ID: <code>{query.from_user.id}</code>\n'
+            f'📊 Статус: <b>{status}</b>\n'
+            f'{date_text}',
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard
+        )
+    elif query.data == 'help_menu':
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('↩️ Назад', callback_data='back_to_start')]])
+        await query.edit_message_text(
+            '📖 <b>Помощь</b>\n\n'
+            'Отправь мне текст или картинку, и я постараюсь помочь.\n'
+            'Я умею программировать, искать инфу, делать схемы и многое другое.\n\n'
+            'По вопросам работы бота пиши сюда: @NordAssistSup',
+            parse_mode=ParseMode.HTML,
+            reply_markup=keyboard
+        )
+    elif query.data == 'admin_stats' and is_owner(query.from_user.id):
+        total, vips, top = get_stats()
+        lines = [
+            '📊 <b>ПАНЕЛЬ NORDAssIST</b>',
+            f'👥 Уникальных: <b>{total}</b>',
+            f'👑 Активных VIP: <b>{vips}</b>',
+            '🔥 <b>Топ запросов:</b>'
+        ]
+        if top:
+            for idx, (q, c) in enumerate(top, 1):
+                lines.append(f'{idx}. {html.escape(q[:40])} — {c}')
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('↩️ Назад', callback_data='back_to_start')]])
+        await query.edit_message_text('\n'.join(lines), parse_mode=ParseMode.HTML, reply_markup=keyboard)
+    elif query.data == 'admin_viplist' and is_owner(query.from_user.id):
+        rows = get_vip_list()
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('↩️ Назад', callback_data='back_to_start')]])
+        if not rows:
+            await query.edit_message_text('👑 Активных VIP-подписок нет.', reply_markup=keyboard)
+            return
+        lines = ['👑 <b>АКТИВНЫЕ VIP</b>\n']
+        for uid, exp, uname, fname in rows:
+            name = html.escape(fname or uname or 'Пользователь')
+            expiry_dt = datetime.fromisoformat(exp)
+            lines.append(f'• <b>{name}</b> (ID: <code>{uid}</code>) До: {format_date(expiry_dt)}')
+        await query.edit_message_text('\n\n'.join(lines), parse_mode=ParseMode.HTML, reply_markup=keyboard)
+    elif query.data == 'back_to_start':
+        await start(update, context)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     message = update.effective_message
+    query = update.callback_query
 
-    if not user or not message:
+    if not user:
         return
 
-    remember_user(user)
+    if not query:
+        remember_user(user)
 
     if not is_allowed(user.id):
-        await message.reply_text('⛔ Доступ к NordAssist ограничен.')
+        if query:
+            await query.edit_message_text('⛔ Доступ к NordAssist ограничен.')
+        else:
+            await message.reply_text('⛔ Доступ к NordAssist ограничен.')
         return
 
     if is_owner(user.id):
         text = '''💜 <b>Добро пожаловать, Босс!</b>
 
-👑 У вас безлимитный VIP-доступ.
+👑 У вас безлимитный VIP-доступ. Я готов к работе.
 
-⚙️ <b>Команды владельца:</b>
+⚙️ <b>Команды управления:</b>
 /stats — статистика
 /givevip ID ДНИ — выдать VIP
 /removevip ID — забрать VIP
-/vipinfo ID — информация о VIP
 /viplist — список VIP
 /reset — очистить историю'''
 
-        await message.reply_text(text, parse_mode=ParseMode.HTML)
+        owner_keyboard = [
+            [InlineKeyboardButton('📊 Статистика', callback_data='admin_stats')],
+            [InlineKeyboardButton('👑 Список VIP', callback_data='admin_viplist')],
+            [InlineKeyboardButton('💳 Меню оплаты', callback_data='pay_menu')]
+        ]
+        reply_markup = InlineKeyboardMarkup(owner_keyboard)
     else:
-        user_message_count[message.chat_id] = 0
-        await message.reply_text(
-            '💜 Привет! Я <b>NordAssist</b>.\nОтправь мне текст или изображение — я помогу!',
-            parse_mode=ParseMode.HTML
+        if not query:
+            user_message_count[message.chat_id] = 0
+        text = (
+            '💜 Привет! Я <b>NordAssist</b>.\n'
+            'Я умею писать код, искать информацию, обходить блокировки и решать сложные задачи.\n\n'
+            'Выбери действие на панели ниже 👇'
         )
+        keyboard = [
+            [InlineKeyboardButton('💳 Купить VIP', callback_data='pay_menu')],
+            [InlineKeyboardButton('👤 Мой профиль', callback_data='my_profile')],
+            [InlineKeyboardButton('📖 Помощь', callback_data='help_menu')]
+        ]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+
+    if query:
+        await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
+    else:
+        await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
 
 
 async def my_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -842,25 +936,7 @@ def main():
         )
     )
 
-    app.add_handler(PreCheckoutQueryHandler(pre_checkout))
     app.add_handler(
-        MessageHandler(
-            filters.SUCCESSFUL_PAYMENT,
-            successful_payment
-        )
-    )
-
-    app.add_handler(
-        MessageHandler(
-            (filters.TEXT | filters.PHOTO) & ~filters.COMMAND,
-            handle_text_and_photo
-        )
-    )
-
-    app.add_error_handler(on_error)
-
-    app.run_polling(drop_pending_updates=True)
-
-
-if __name__ == '__main__':
-    main()
+        CallbackQueryHandler(
+            handle_menu_callbacks,
+            pattern='^(my_profile|help_menu|pay_menu|admin_stats|admin
