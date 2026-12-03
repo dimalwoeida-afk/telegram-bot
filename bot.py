@@ -4,6 +4,7 @@ import logging
 import os
 import time
 import sqlite3
+import re
 from datetime import datetime, timedelta
 from collections import defaultdict, deque
 
@@ -19,7 +20,7 @@ log = logging.getLogger("bot")
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 AI_KEY = os.getenv("OPENAI_API_KEY", "").strip()
-AI_URL = os.getenv("OPENAI_BASE_URL", "https://api.openrouter.ai/api/v1").rstrip("/")
+AI_URL = os.getenv("OPENAI_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
 AI_MODEL = os.getenv("OPENAI_MODEL", "deepseek/deepseek-chat")
 SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", "You are a helpful assistant.")
 
@@ -59,6 +60,14 @@ def set_vip(user_id: int, days: int):
 
 init_db()
 
+# --- ОЧИСТКА ТЕКСТА ОТ ЗВЕЗДОЧЕК ---
+def clean_text(text: str) -> str:
+    # Убираем двойные звездочки, одиночные звездочки и решетки
+    text = re.sub(r'\*\*(.*?)\*\*', r'\1', text) # Убирает **жирный**
+    text = re.sub(r'(?<!\w)\*(.*?)\*(?!\w)', r'\1', text) # Убирает *курсив*
+    text = text.replace('#', '') # Убирает решетки
+    return text.strip()
+
 # --- НАСТРОЙКИ ---
 def parse_ids(raw: str) -> tuple[set[int], list[str]]:
     ids, bad = set(), []
@@ -74,7 +83,7 @@ LOCKED = bool(BAD_IDS) and not ALLOWED
 
 history: dict[int, deque] = defaultdict(lambda: deque(maxlen=20))
 user_msg_count = defaultdict(int)
-FREE_LIMIT = 3
+FREE_LIMIT = 5 # Даем 5 сообщений
 
 def allowed(update: Update) -> bool:
     if LOCKED: return False
@@ -119,7 +128,6 @@ async def ask_ai(chat_id: int, text: str) -> str:
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = update.effective_chat.id
     user_id = update.effective_user.id
-    text = update.message.text.lower()
     
     if not allowed(update) or not AI_KEY:
         return
@@ -131,8 +139,8 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             [InlineKeyboardButton("💳 3 месяца - $39", callback_data="pay_90")]
         ])
         await update.message.reply_text(
-            "Бесплатный лимит (3 сообщения) исчерпан. 🛑\n\n"
-            "Чтобы снять лимиты и продолжить, купи VIP-подписку (через Telegram Stars):",
+            "Бесплатный лимит сообщений исчерпан. 🛑\n\n"
+            "Чтобы снять лимиты и продолжить, купи VIP-подписку:",
             reply_markup=keyboard
         )
         return
@@ -140,21 +148,18 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not is_vip(user_id):
         user_msg_count[chat_id] += 1
 
-    refund_keywords = ['zalando', 'amazon', 'ebay', 'media markt', 'media expert', 'возврат', 'реф', 'посылк', 'доставк', 'деньг', 'магазин', 'заказ', 'трекинг']
-    is_refund = any(word in text for word in refund_keywords)
-
     await context.bot.send_chat_action(chat_id, "typing")
     try:
         answer = await ask_ai(chat_id, update.message.text)
+        # Очищаем текст от звездочек и решеток, чтобы выглядело как живое сообщение
+        answer = clean_text(answer)
     except Exception as e:
-        answer = f"AI request failed: {e}"
-        
-    if is_refund:
-        answer += "\n\n---\n💡 *Это базовый анализ. Если хочешь, чтобы мой создатель лично помог тебе с этим кейсом и дал готовые скрипты, напиши ему: @NordAssistSup. Тарифы обучения: Starter ($150) — одежда, Premium ($300) — люкс, Elite ($700) — техника.*"
+        answer = f"Ошибка: {e}"
 
     for i in range(0, len(answer), 4096):
         await update.message.reply_text(answer[i:i + 4096])
 
+# --- ОПЛАТА ---
 async def buy_vip_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await query.answer()
@@ -185,17 +190,16 @@ async def successful_payment(update: Update, context: ContextTypes.DEFAULT_TYPE)
     
     if payload == "pay_7":
         set_vip(user_id, 7)
-        await update.message.reply_text("✅ Оплата $9 прошла успешно! VIP на 1 неделю активирован.")
+        await update.message.reply_text("✅ Оплата $9 прошла! VIP на 1 неделю активирован. Теперь можешь писать без ограничений.")
     elif payload == "pay_30":
         set_vip(user_id, 30)
-        await update.message.reply_text("✅ Оплата $19 прошла успешно! VIP на 1 месяц активирован.")
+        await update.message.reply_text("✅ Оплата $19 прошла! VIP на 1 месяц активирован.")
     elif payload == "pay_90":
         set_vip(user_id, 90)
-        await update.message.reply_text("✅ Оплата $39 прошла успешно! VIP на 3 месяца активирован.")
+        await update.message.reply_text("✅ Оплата $39 прошла! VIP на 3 месяца активирован.")
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     if isinstance(context.error, Conflict):
-        log.error("Another copy of this bot is polling the same token.")
         return
     log.error("Update failed", exc_info=context.error)
 
