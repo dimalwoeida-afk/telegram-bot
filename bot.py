@@ -40,7 +40,7 @@ except ValueError:
 
 DB_PATH = os.getenv('DB_PATH', 'vip_users.db')
 FREE_LIMIT = max(0, int(os.getenv('FREE_LIMIT', '3')))
-HISTORY_LIMIT = max(2, int(os.getenv('HISTORY_LIMIT', '3')))
+HISTORY_LIMIT = max(2, int(os.getenv('HISTORY_LIMIT', '8')))
 AI_TIMEOUT = float(os.getenv('AI_TIMEOUT', '90'))
 VIP_BRAND = os.getenv('VIP_BRAND', 'NordAssist').strip() or 'NordAssist'
 VIP_SUPPORT_TEXT = os.getenv('VIP_SUPPORT_TEXT', 'Если возникнут вопросы, напишите администрации.').strip()
@@ -936,7 +936,32 @@ def main():
         )
     )
 
-    app.add_handler(
+        app.add_handler(
         CallbackQueryHandler(
             handle_menu_callbacks,
-            pattern='^(my_profile|help_menu|pay_menu|admin_stats|admin
+            pattern='^(my_profile|help_menu|pay_menu|admin_stats|admin_viplist|back_to_start)$'
+        )
+    )
+
+    app.add_handler(PreCheckoutQueryHandler(pre_checkout))
+    app.add_handler(
+        MessageHandler(
+            filters.SUCCESSFUL_PAYMENT,
+            successful_payment
+        )
+    )
+
+    app.add_handler(
+        MessageHandler(
+            (filters.TEXT | filters.PHOTO) & ~filters.COMMAND,
+            handle_text_and_photo
+        )
+    )
+
+    app.add_error_handler(on_error)
+
+    app.run_polling(drop_pending_updates=True)
+
+
+if __name__ == '__main__':
+    main()
