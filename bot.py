@@ -936,7 +936,7 @@ def main():
         )
     )
 
-        app.add_handler(
+    app.add_handler(
         CallbackQueryHandler(
             handle_menu_callbacks,
             pattern='^(my_profile|help_menu|pay_menu|admin_stats|admin_viplist|back_to_start)$'
